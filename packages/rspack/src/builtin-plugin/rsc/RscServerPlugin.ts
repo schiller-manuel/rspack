@@ -26,7 +26,9 @@ export interface RscManifestPerEntry {
   serverConsumerModuleMap: Record<string, RscManifestNode>;
   moduleLoading: RscModuleLoading;
   entryCssFiles: Record<string, string[]>;
+  moduleCssFiles: Record<string, string[]>;
   entryJsFiles: string[];
+  runtimeEntryName?: string;
 }
 
 /** Full RSC manifest (all entries) passed to onManifest. Map from entry name to per-entry manifest. */
@@ -36,6 +38,9 @@ export type RscServerPluginOptions = {
   coordinator: Coordinator;
   onServerComponentChanges?: () => Promise<void>;
   onManifest?: (manifest: RscManifest) => void | Promise<void>;
+  clientEntryName?: string;
+  runtimeEntryName?: string;
+  injectSsrModulesToEntries?: string[];
 };
 
 export class RscServerPlugin extends RspackBuiltinPlugin {
@@ -62,6 +67,9 @@ export class RscServerPlugin extends RspackBuiltinPlugin {
       coordinator: coordinator[GET_OR_INIT_BINDING](),
       onServerComponentChanges,
       onManifest,
+      clientEntryName: this.#options.clientEntryName,
+      runtimeEntryName: this.#options.runtimeEntryName,
+      injectSsrModulesToEntries: this.#options.injectSsrModulesToEntries,
     });
   }
 }

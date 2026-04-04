@@ -199,9 +199,11 @@ impl DependencyWrapper {
     #[allow(clippy::unwrap_used)]
     Self {
       dependency_id,
-      dependency: NonNull::new(
-        dependency as *const dyn rspack_core::Dependency as *mut dyn rspack_core::Dependency,
-      )
+      dependency: NonNull::new(unsafe {
+        std::mem::transmute::<*mut dyn rspack_core::Dependency, *mut dyn rspack_core::Dependency>(
+          dependency as *const dyn rspack_core::Dependency as *mut dyn rspack_core::Dependency,
+        )
+      })
       .unwrap(),
       compilation_id,
       compilation: compilation

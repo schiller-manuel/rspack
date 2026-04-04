@@ -6,8 +6,8 @@ use rspack_collections::IdentifierSet;
 use rspack_core::{
   ChunkGraph, ChunkGroup, ChunkGroupUkey, ChunkUkey, Compilation, CompilationAfterProcessAssets,
   CompilationParams, CompilerCompilation, CompilerFailed, CompilerId, CompilerMake,
-  CrossOriginLoading, DependenciesBlock, Dependency, DependencyId, DependencyType, Logger,
-  ModuleGraph, ModuleId, ModuleIdentifier, Plugin,
+  CrossOriginLoading, Dependency, DependencyId, DependencyType, Logger, ModuleGraph, ModuleId,
+  ModuleIdentifier, Plugin,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -19,7 +19,6 @@ use crate::{
   plugin_state::{ActionIdNamePair, EntryState, PLUGIN_STATES, PluginState},
   reference_manifest::{CrossOriginMode, ManifestExport, ModuleLoading},
   rsc_entry_dependency::RscEntryDependency,
-  rsc_entry_module::RscEntryModule,
   rsc_entry_module_factory::RscEntryModuleFactory,
   utils::{encode_uri_path, get_module_resource, is_css_mod},
 };
@@ -93,16 +92,6 @@ fn record_module(
   }
 
   if is_css_mod(module.as_ref()) {
-    let mut matched_server_entries = Vec::new();
-    for (server_entry, imports) in &entry_state.css_imports_per_server_entry {
-      if imports.contains(resource.as_ref()) {
-        matched_server_entries.push(server_entry.clone());
-      }
-    }
-    if matched_server_entries.is_empty() {
-      return;
-    }
-
     let Some(chunk) = compilation
       .build_chunk_graph_artifact
       .chunk_by_ukey
@@ -119,6 +108,37 @@ fn record_module(
       .map(|file| format!("{prefix}{file}"))
       .collect();
     if css_files.is_empty() {
+      return;
+    }
+
+    entry_state
+      .module_css_files
+      .entry(resource.to_string())
+      .or_default()
+      .extend(css_files.iter().cloned());
+
+    let mut matched_server_resources = Vec::new();
+    for (server_resource, imports) in &entry_state.css_imports_per_server_resource {
+      if imports.contains(resource.as_ref()) {
+        matched_server_resources.push(server_resource.clone());
+      }
+    }
+
+    for server_resource in matched_server_resources {
+      entry_state
+        .module_css_files
+        .entry(server_resource)
+        .or_default()
+        .extend(css_files.iter().cloned());
+    }
+
+    let mut matched_server_entries = Vec::new();
+    for (server_entry, imports) in &entry_state.css_imports_per_server_entry {
+      if imports.contains(resource.as_ref()) {
+        matched_server_entries.push(server_entry.clone());
+      }
+    }
+    if matched_server_entries.is_empty() {
       return;
     }
 
@@ -148,7 +168,7 @@ fn record_module(
 #[allow(clippy::too_many_arguments)]
 fn record_chunk_group(
   module_loading: &ModuleLoading,
-  client_entry_modules: &IdentifierSet,
+  client_entry_resources: &FxHashSet<String>,
   chunk_group: &ChunkGroup,
   compilation: &Compilation,
   required_chunks: &mut Vec<String>,
@@ -181,9 +201,6 @@ fn record_chunk_group(
       .chunk_graph
       .get_chunk_modules_identifier(chunk_ukey);
     for module_identifier in chunk_modules {
-      if !client_entry_modules.contains(module_identifier) {
-        continue;
-      }
       let Some(module_id) =
         ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module_identifier)
       else {
@@ -192,8 +209,15 @@ fn record_chunk_group(
       let Some(module) = module_graph.module_by_identifier(module_identifier) else {
         continue;
       };
-
       if let Some(concatenated_module) = module.as_concatenated_module() {
+        let Some(root_module) = module_graph.module_by_identifier(&concatenated_module.get_root())
+        else {
+          continue;
+        };
+        let root_resource = get_module_resource(root_module.as_ref());
+        if !client_entry_resources.contains(root_resource.as_ref()) {
+          continue;
+        }
         record_module(
           module_loading,
           module_id,
@@ -204,6 +228,10 @@ fn record_chunk_group(
           entry_state,
         );
       } else {
+        let resource = get_module_resource(module.as_ref());
+        if !client_entry_resources.contains(resource.as_ref()) {
+          continue;
+        }
         record_module(
           module_loading,
           module_id,
@@ -230,7 +258,7 @@ fn record_chunk_group(
     extend_required_chunks(child, compilation, required_chunks);
     record_chunk_group(
       module_loading,
-      client_entry_modules,
+      client_entry_resources,
       child,
       compilation,
       required_chunks,
@@ -246,8 +274,40 @@ async fn collect_entry_js_files(
   compilation: &Compilation,
   plugin_state: &mut PluginState,
 ) -> Result<()> {
+  let manifest_target_entries_per_client_entry: FxHashMap<Arc<str>, Vec<Arc<str>>> = plugin_state
+    .entries
+    .iter()
+    .filter(|(_, entry_state)| !entry_state.injected_client_entries.is_empty())
+    .flat_map(|(server_entry_name, entry_state)| {
+      let client_entry_name = entry_state
+        .client_entry_name
+        .clone()
+        .unwrap_or_else(|| server_entry_name.clone());
+      let manifest_target_entries = if entry_state.manifest_target_entries.is_empty() {
+        vec![server_entry_name.clone()]
+      } else {
+        entry_state.manifest_target_entries.clone()
+      };
+      manifest_target_entries
+        .into_iter()
+        .map(move |manifest_target_entry| (client_entry_name.clone(), manifest_target_entry))
+        .collect::<Vec<_>>()
+    })
+    .fold(
+      Default::default(),
+      |mut acc, (client_entry_name, manifest_target_entry)| {
+        acc
+          .entry(client_entry_name)
+          .or_default()
+          .push(manifest_target_entry);
+        acc
+      },
+    );
+
   for (entry_name, chunk_group_ukey) in &compilation.build_chunk_graph_artifact.entrypoints {
-    let Some(entry_state) = plugin_state.entries.get_mut(entry_name.as_str()) else {
+    let Some(manifest_target_entries) =
+      manifest_target_entries_per_client_entry.get(entry_name.as_str())
+    else {
       continue;
     };
 
@@ -281,7 +341,12 @@ async fn collect_entry_js_files(
       .map(|file| format!("{prefix}{file}"))
       .collect::<FxIndexSet<String>>();
 
-    entry_state.entry_js_files = entry_js_files;
+    for manifest_target_entry in manifest_target_entries {
+      let Some(entry_state) = plugin_state.entries.get_mut(manifest_target_entry.as_ref()) else {
+        continue;
+      };
+      entry_state.entry_js_files = entry_js_files.clone();
+    }
   }
   Ok(())
 }
@@ -403,50 +468,60 @@ impl RscClientPlugin {
       cross_origin,
     });
 
-    let mut client_entry_modules: IdentifierSet = Default::default();
-    let module_graph = compilation.get_module_graph();
-    for entry_data in compilation.entries.values() {
-      for dependency_id in &entry_data.include_dependencies {
-        let Some(module_identifier) =
-          module_graph.module_identifier_by_dependency_id(dependency_id)
-        else {
-          continue;
-        };
-        let Some(module) = module_graph.module_by_identifier(module_identifier) else {
-          continue;
-        };
-
-        // Check if the module is a RscEntryModule (our custom virtual module)
-        let is_rsc_entry_module = module.downcast_ref::<RscEntryModule>().is_some();
-        if !is_rsc_entry_module {
-          continue;
-        }
-        // Traverse the blocks of the RscEntryModule to find the actual client modules
-        for block_id in module.get_blocks() {
-          let Some(block) = module_graph.block_by_id(block_id) else {
-            continue;
-          };
-          for dep_id in block.get_dependencies() {
-            if let Some(conn) = module_graph.connection_by_dependency_id(dep_id) {
-              client_entry_modules.insert(*conn.module_identifier());
-            }
-          }
-        }
-      }
-    }
-
     let mut required_chunks: Vec<String> = Default::default();
     let mut checked_chunk_groups: FxHashSet<ChunkGroupUkey> = Default::default();
     let mut checked_chunks: FxHashSet<ChunkUkey> = Default::default();
+    let manifest_targets_per_client_entry: FxHashMap<Arc<str>, Vec<(Arc<str>, FxHashSet<String>)>> =
+      plugin_state
+        .entries
+        .iter()
+        .filter(|(_, entry_state)| !entry_state.injected_client_entries.is_empty())
+        .flat_map(|(server_entry_name, entry_state)| {
+          let client_entry_name = entry_state
+            .client_entry_name
+            .clone()
+            .unwrap_or_else(|| server_entry_name.clone());
+          let manifest_target_entries = if entry_state.manifest_target_entries.is_empty() {
+            vec![server_entry_name.clone()]
+          } else {
+            entry_state.manifest_target_entries.clone()
+          };
+          let client_entry_resources = entry_state
+            .injected_client_entries
+            .iter()
+            .map(|client_module| client_module.request.clone())
+            .collect::<FxHashSet<_>>();
+          manifest_target_entries
+            .into_iter()
+            .map(move |manifest_target_entry| {
+              (
+                client_entry_name.clone(),
+                (manifest_target_entry, client_entry_resources.clone()),
+              )
+            })
+            .collect::<Vec<_>>()
+        })
+        .fold(
+          Default::default(),
+          |mut acc, (client_entry_name, manifest_target)| {
+            acc
+              .entry(client_entry_name)
+              .or_default()
+              .push(manifest_target);
+            acc
+          },
+        );
 
     for (entry_name, entrypoint_ukey) in &compilation.build_chunk_graph_artifact.entrypoints {
+      let Some(manifest_targets) = manifest_targets_per_client_entry.get(entry_name.as_str())
+      else {
+        continue;
+      };
+
       let module_loading = plugin_state
         .module_loading
         .as_ref()
         .expect("module_loading should be initialized before recording modules");
-      let Some(entry_state) = plugin_state.entries.get_mut(entry_name.as_str()) else {
-        continue;
-      };
 
       let Some(entrypoint) = compilation
         .build_chunk_graph_artifact
@@ -456,20 +531,26 @@ impl RscClientPlugin {
         continue;
       };
 
-      required_chunks.clear();
-      checked_chunk_groups.clear();
-      checked_chunks.clear();
+      for (manifest_target_entry, client_entry_resources) in manifest_targets {
+        let Some(entry_state) = plugin_state.entries.get_mut(manifest_target_entry.as_ref()) else {
+          continue;
+        };
 
-      record_chunk_group(
-        module_loading,
-        &client_entry_modules,
-        entrypoint,
-        compilation,
-        &mut required_chunks,
-        &mut checked_chunk_groups,
-        &mut checked_chunks,
-        entry_state,
-      );
+        required_chunks.clear();
+        checked_chunk_groups.clear();
+        checked_chunks.clear();
+
+        record_chunk_group(
+          module_loading,
+          client_entry_resources,
+          entrypoint,
+          compilation,
+          &mut required_chunks,
+          &mut checked_chunk_groups,
+          &mut checked_chunks,
+          entry_state,
+        );
+      }
     }
 
     Ok(())
@@ -529,14 +610,22 @@ async fn make(&self, compilation: &mut Compilation) -> Result<()> {
 
   let mut include_dependencies = vec![];
   for (entry_name, entry_state) in &plugin_state.entries {
+    if entry_state.injected_client_entries.is_empty() {
+      continue;
+    }
     let client_modules = &entry_state.injected_client_entries;
+    let client_entry_name = entry_state.client_entry_name.as_ref().unwrap_or(entry_name);
     {
-      if compilation.entries.get(entry_name.as_ref()).is_none() {
+      if compilation
+        .entries
+        .get(client_entry_name.as_ref())
+        .is_none()
+      {
         compilation.push_diagnostic(Diagnostic::error(
           "RSC Client Entry Mismatch".to_string(),
           format!(
             "Entry '{}' not found in the client compiler. Failed to inject the following client modules: {}",
-            entry_name,
+            client_entry_name,
             client_modules
               .iter()
               .map(|m| m.request.as_str())
@@ -548,7 +637,7 @@ async fn make(&self, compilation: &mut Compilation) -> Result<()> {
       }
 
       let dependency = Box::new(RscEntryDependency::new(
-        entry_name.clone(),
+        client_entry_name.clone(),
         client_modules.clone(),
         false,
       ));
@@ -565,7 +654,10 @@ async fn make(&self, compilation: &mut Compilation) -> Result<()> {
     }
 
     #[allow(clippy::unwrap_used)]
-    let entry_data = compilation.entries.get_mut(entry_name.as_ref()).unwrap();
+    let entry_data = compilation
+      .entries
+      .get_mut(client_entry_name.as_ref())
+      .unwrap();
     entry_data
       .include_dependencies
       .append(&mut include_dependencies);

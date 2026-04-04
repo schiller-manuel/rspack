@@ -23,12 +23,16 @@ pub type ClientComponentImports = FxHashMap<String, FxIndexSet<Atom>>;
 // { [server entry path]: [css imports] }
 // Used only to map emitted CSS files back to server entries in the manifest.
 pub type CssImportsPerServerEntry = FxHashMap<String, FxIndexSet<String>>;
+// { [server module path]: [css imports] }
+// Used to map rendered server module resources back to emitted CSS files.
+pub type CssImportsPerServerResource = FxHashMap<String, FxIndexSet<String>>;
 
 #[derive(Debug, Default)]
 pub struct ComponentInfo {
   pub should_inject_ssr_modules: bool,
   pub client_component_imports: ClientComponentImports,
   pub css_imports_per_server_entry: CssImportsPerServerEntry,
+  pub css_imports_per_server_resource: CssImportsPerServerResource,
   pub action_imports: Vec<(String, Vec<ActionIdNamePair>)>,
 }
 
@@ -52,6 +56,7 @@ pub fn collect_component_info_from_entry_dependency(
 
   // Info to collect.
   let mut server_entries: Vec<String> = Default::default();
+  let mut server_resources: Vec<String> = Default::default();
 
   // Traverse the module graph to find all client components.
 
@@ -62,6 +67,7 @@ pub fn collect_component_info_from_entry_dependency(
     &[],
     &mut visited_of_client_components_traverse,
     &mut server_entries,
+    &mut server_resources,
     &mut component_info,
   );
 
@@ -75,6 +81,7 @@ fn traverse_with_server_entry_context(
   imported_identifiers: &[Atom],
   visited: &mut IdentifierSet,
   server_entries: &mut Vec<String>,
+  server_resources: &mut Vec<String>,
   component_info: &mut ComponentInfo,
 ) {
   let is_server_entry = {
@@ -84,6 +91,13 @@ fn traverse_with_server_entry_context(
   if is_server_entry {
     server_entries.push(get_module_resource(module).to_string());
   }
+
+  let resource = get_module_resource(module);
+  let track_server_resource = !resource.is_empty() && !is_css_mod(module);
+  if track_server_resource {
+    server_resources.push(resource.to_string());
+  }
+
   filter_client_components(
     compilation,
     module,
@@ -91,8 +105,13 @@ fn traverse_with_server_entry_context(
     imported_identifiers,
     visited,
     server_entries,
+    server_resources,
     component_info,
   );
+
+  if track_server_resource {
+    server_resources.pop();
+  }
   if is_server_entry {
     server_entries.pop();
   }
@@ -106,6 +125,7 @@ fn filter_client_components(
   imported_identifiers: &[Atom],
   visited: &mut IdentifierSet,
   server_entries: &mut Vec<String>,
+  server_resources: &mut Vec<String>,
   component_info: &mut ComponentInfo,
 ) {
   let resource = get_module_resource(module);
@@ -178,6 +198,14 @@ fn filter_client_components(
         .or_default()
         .insert(resource.to_string());
     }
+
+    for server_resource in server_resources.iter() {
+      component_info
+        .css_imports_per_server_resource
+        .entry(server_resource.clone())
+        .or_default()
+        .insert(resource.to_string());
+    }
   } else if is_client_component_entry_module(module) {
     if !component_info
       .client_component_imports
@@ -237,6 +265,7 @@ fn filter_client_components(
       &dependency_ids,
       visited,
       server_entries,
+      server_resources,
       component_info,
     );
   }

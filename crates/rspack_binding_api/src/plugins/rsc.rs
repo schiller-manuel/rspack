@@ -79,6 +79,9 @@ pub struct JsRscServerPluginOptions<'a> {
   pub coordinator: ClassInstance<'a, JsCoordinator>,
   pub on_server_component_changes: Option<Either3<Function<'static, (), ()>, Undefined, Null>>,
   pub on_manifest: Option<Either3<Function<'static, String, Promise<()>>, Undefined, Null>>,
+  pub client_entry_name: Option<String>,
+  pub runtime_entry_name: Option<String>,
+  pub inject_ssr_modules_to_entries: Option<Vec<String>>,
 }
 
 impl TryFrom<&JsRscServerPluginOptions<'_>> for RscServerPluginOptions {
@@ -136,6 +139,21 @@ impl TryFrom<&JsRscServerPluginOptions<'_>> for RscServerPluginOptions {
       coordinator: value.coordinator.i.clone(),
       on_server_component_changes,
       on_manifest,
+      client_entry_name: value
+        .client_entry_name
+        .as_ref()
+        .map(|s| Arc::from(s.as_str())),
+      runtime_entry_name: value
+        .runtime_entry_name
+        .as_ref()
+        .map(|s| Arc::from(s.as_str())),
+      inject_ssr_modules_to_entries: value
+        .inject_ssr_modules_to_entries
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| Arc::from(s.as_str()))
+        .collect(),
     })
   }
 }

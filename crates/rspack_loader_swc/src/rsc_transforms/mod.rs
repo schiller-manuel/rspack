@@ -2,6 +2,7 @@ mod cjs_finder;
 mod import_analyzer;
 mod react_server_components;
 mod server_actions;
+mod server_resources;
 mod to_module_ref;
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -9,6 +10,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 pub use react_server_components::{Config, Options, server_components};
 use rspack_core::{LoaderContext, Module, RscMeta, RunnerContext};
 pub use server_actions::{Config as ServerActionsConfig, server_actions};
+pub use server_resources::{Config as ServerResourcesConfig, server_resources};
 use swc_core::{
   common::{FileName, comments::SingleThreadedComments},
   ecma::ast::Pass,
@@ -53,5 +55,9 @@ pub fn rsc_pass(
       comments,
       rsc_meta,
     ),
+    server_resources(ServerResourcesConfig {
+      is_react_server_layer,
+      resource_path: resource_path.to_string(),
+    }),
   )
 }

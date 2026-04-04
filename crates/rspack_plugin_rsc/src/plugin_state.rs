@@ -29,9 +29,16 @@ pub struct ClientModuleImport {
 #[derive(Debug, Default)]
 pub struct EntryState {
   pub injected_client_entries: Vec<ClientModuleImport>,
+  pub manifest_target_entries: Vec<Arc<str>>,
+  pub client_entry_name: Option<Arc<str>>,
+  pub runtime_entry_name: Option<Arc<str>>,
   pub client_modules: FxHashMap<String, ManifestExport>,
   /// Server entry resource -> CSS import paths.
   pub css_imports_per_server_entry: FxHashMap<String, FxIndexSet<String>>,
+  /// Server module resource -> CSS import paths.
+  pub css_imports_per_server_resource: FxHashMap<String, FxIndexSet<String>>,
+  /// CSS module resource -> emitted CSS chunk file paths.
+  pub module_css_files: FxHashMap<String, FxIndexSet<String>>,
   /// Dependency path -> action id/name pairs.
   pub client_actions: FxHashMap<String, Vec<ActionIdNamePair>>,
   pub server_actions: ServerReferenceManifest,
@@ -46,12 +53,18 @@ pub struct EntryState {
 #[derive(Debug, Default)]
 pub struct PluginState {
   pub module_loading: Option<ModuleLoading>,
+  pub client_entry_name: Option<Arc<str>>,
+  pub runtime_entry_name: Option<Arc<str>>,
+  pub inject_ssr_modules_to_entries: Vec<Arc<str>>,
   pub entries: FxHashMap<Arc<str>, EntryState>,
 }
 
 impl PluginState {
   pub fn clear(&mut self) {
     self.module_loading = None;
+    self.client_entry_name = None;
+    self.runtime_entry_name = None;
+    self.inject_ssr_modules_to_entries.clear();
     self.entries.clear();
   }
 }

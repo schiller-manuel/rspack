@@ -74,6 +74,9 @@ module.exports = [
 		},
 		plugins: [
 			new ServerPlugin({
+				clientEntryName: 'main',
+				runtimeEntryName: 'main',
+				injectSsrModulesToEntries: ['main'],
 				onManifest(manifest) {
 					expect(manifest).toBeDefined();
 					expect(typeof manifest).toBe('object');
@@ -87,7 +90,9 @@ module.exports = [
 					expect(mainEntry).toHaveProperty('clientManifest');
 					expect(mainEntry).toHaveProperty('serverConsumerModuleMap');
 					expect(mainEntry).toHaveProperty('entryCssFiles');
+					expect(mainEntry).toHaveProperty('moduleCssFiles');
 					expect(mainEntry).toHaveProperty('entryJsFiles');
+					expect(mainEntry.runtimeEntryName).toBe('main');
 
 					expect(Object.keys(mainEntry.serverManifest).length).toBe(4);
 
@@ -109,6 +114,9 @@ module.exports = [
 					// App.js is server entry, so it should be in the entryCssFiles
 					const appPath = path.join(__dirname, './src/App.js');
 					expect(mainEntry.entryCssFiles[appPath].length).toBe(1);
+
+					const appCssPath = path.join(__dirname, './src/App.css');
+					expect(mainEntry.moduleCssFiles[appCssPath].length).toBe(1);
 
 					expect(mainEntry.entryJsFiles.length).toBe(1);
 				},

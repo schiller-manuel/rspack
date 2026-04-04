@@ -17,6 +17,8 @@
     },
     "./hot/*": "./hot/*.js",
     "./hot/*.js": "./hot/*.js",
+    "./rsc/*": "./rsc/*.js",
+    "./rsc/*.js": "./rsc/*.js",
     "./package.json": "./package.json",
     "./module": "./module.d.ts"
   },
@@ -29,6 +31,7 @@
   "files": [
     "dist",
     "hot",
+    "rsc",
     "compiled",
     "module.d.ts"
   ],

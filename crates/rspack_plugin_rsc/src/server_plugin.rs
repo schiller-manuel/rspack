@@ -19,7 +19,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
   component_info::{
-    ClientComponentImports, CssImportsPerServerEntry, collect_component_info_from_entry_dependency,
+    ClientComponentImports, CssImportsPerServerEntry, CssImportsPerServerResource,
+    collect_component_info_from_entry_dependency,
   },
   constants::{CSS_REGEX, LAYERS_NAMES},
   coordinator::Coordinator,
@@ -37,9 +38,11 @@ use crate::{
 #[derive(Debug)]
 struct ClientEntry {
   entry_name: Arc<str>,
+  client_entry_name: Arc<str>,
   runtime: RuntimeSpec,
   client_imports: ClientComponentImports,
   css_imports_per_server_entry: CssImportsPerServerEntry,
+  css_imports_per_server_resource: CssImportsPerServerResource,
 }
 
 #[derive(Debug)]
@@ -70,6 +73,9 @@ pub struct RscServerPluginOptions {
   pub coordinator: Arc<Coordinator>,
   pub on_server_component_changes: Option<OnServerComponentChanges>,
   pub on_manifest: Option<OnManifest>,
+  pub client_entry_name: Option<Arc<str>>,
+  pub runtime_entry_name: Option<Arc<str>>,
+  pub inject_ssr_modules_to_entries: Vec<Arc<str>>,
 }
 
 #[plugin]
@@ -81,6 +87,9 @@ pub struct RscServerPlugin {
   on_server_component_changes: Option<OnServerComponentChanges>,
   #[debug(skip)]
   on_manifest: Option<OnManifest>,
+  client_entry_name: Option<Arc<str>>,
+  runtime_entry_name: Option<Arc<str>>,
+  inject_ssr_modules_to_entries: Vec<Arc<str>>,
   prev_server_component_hashes: AtomicRefCell<IdentifierMap<u64>>,
 }
 
@@ -90,6 +99,9 @@ impl RscServerPlugin {
       options.coordinator,
       options.on_server_component_changes,
       options.on_manifest,
+      options.client_entry_name,
+      options.runtime_entry_name,
+      options.inject_ssr_modules_to_entries,
       Default::default(),
     )
   }
@@ -106,9 +118,18 @@ async fn this_compilation(
   match PLUGIN_STATES.entry(compilation.compiler_id()) {
     dashmap::Entry::Occupied(mut occupied_entry) => {
       occupied_entry.get_mut().clear();
+      occupied_entry.get_mut().client_entry_name = self.client_entry_name.clone();
+      occupied_entry.get_mut().runtime_entry_name = self.runtime_entry_name.clone();
+      occupied_entry.get_mut().inject_ssr_modules_to_entries =
+        self.inject_ssr_modules_to_entries.clone();
     }
     dashmap::Entry::Vacant(vacant_entry) => {
-      vacant_entry.insert(Default::default());
+      vacant_entry.insert(PluginState {
+        client_entry_name: self.client_entry_name.clone(),
+        runtime_entry_name: self.runtime_entry_name.clone(),
+        inject_ssr_modules_to_entries: self.inject_ssr_modules_to_entries.clone(),
+        ..Default::default()
+      });
     }
   };
 
@@ -233,9 +254,34 @@ impl RscServerPlugin {
     > = Default::default();
     let mut created_action_ids: FxHashSet<String> = Default::default();
     let mut runtime_per_entry: FxHashMap<Arc<str>, RuntimeSpec> = Default::default();
+    let ssr_entry_names: Vec<Arc<str>> = {
+      let plugin_state = PLUGIN_STATES.entry(compilation.compiler_id()).or_default();
+      if plugin_state.inject_ssr_modules_to_entries.is_empty() {
+        compilation
+          .entries
+          .iter()
+          .filter_map(|(entry_name, entry_data)| {
+            entry_data
+              .options
+              .layer
+              .as_ref()
+              .filter(|layer| layer.as_str() == LAYERS_NAMES.server_side_rendering)
+              .map(|_| Arc::from(entry_name.clone()))
+          })
+          .collect()
+      } else {
+        plugin_state.inject_ssr_modules_to_entries.clone()
+      }
+    };
 
     for (entry_name, entry_data) in &compilation.entries {
       let entry_name: Arc<str> = Arc::from(entry_name.clone());
+      let client_entry_name = PLUGIN_STATES
+        .entry(compilation.compiler_id())
+        .or_default()
+        .client_entry_name
+        .clone()
+        .unwrap_or_else(|| entry_name.clone());
       let runtime = get_entry_runtime(
         entry_name.as_ref(),
         &entry_data.options,
@@ -259,9 +305,11 @@ impl RscServerPlugin {
       {
         client_entries_to_inject.push(ClientEntry {
           entry_name: entry_name.clone(),
+          client_entry_name: client_entry_name.clone(),
           runtime: runtime.clone(),
           client_imports: component_info.client_component_imports,
           css_imports_per_server_entry: component_info.css_imports_per_server_entry,
+          css_imports_per_server_resource: component_info.css_imports_per_server_resource,
         });
       }
 
@@ -270,25 +318,29 @@ impl RscServerPlugin {
 
         for client_entry_to_inject in client_entries_to_inject {
           let entry_name = client_entry_to_inject.entry_name.clone();
-          let Some(injected) = self
+          let injected_entries = self
             .inject_client_entry_and_ssr_modules(
               compilation,
               client_entry_to_inject,
-              component_info.should_inject_ssr_modules,
+              component_info.should_inject_ssr_modules || !ssr_entry_names.is_empty(),
+              &ssr_entry_names,
               &mut plugin_state,
             )
-            .await
-          else {
+            .await;
+
+          if injected_entries.is_empty() {
             continue;
-          };
+          }
 
-          // Track all created SSR dependencies for each entry from the server layer.
-          created_ssr_dependencies_per_entry
-            .entry(entry_name)
-            .or_default()
-            .push(injected.dependency_id);
+          for injected in injected_entries {
+            // Track all created SSR dependencies for each entry from the server layer.
+            created_ssr_dependencies_per_entry
+              .entry(entry_name.clone())
+              .or_default()
+              .push(injected.dependency_id);
 
-          add_ssr_modules_list.push(injected);
+            add_ssr_modules_list.push(injected);
+          }
         }
       }
 
@@ -445,13 +497,16 @@ impl RscServerPlugin {
     _compilation: &Compilation,
     client_entry: ClientEntry,
     should_inject_ssr_modules: bool,
+    ssr_entry_names: &[Arc<str>],
     plugin_state: &mut PluginState,
-  ) -> Option<InjectedSsrEntry> {
+  ) -> Vec<InjectedSsrEntry> {
     let ClientEntry {
       entry_name,
+      client_entry_name,
       runtime,
       client_imports,
       css_imports_per_server_entry,
+      css_imports_per_server_resource,
     } = client_entry;
 
     let client_entries = {
@@ -459,7 +514,10 @@ impl RscServerPlugin {
       let entry_state = plugin_state.entries.entry(entry_name.clone()).or_default();
       entry_state
         .css_imports_per_server_entry
-        .extend(css_imports_per_server_entry);
+        .extend(css_imports_per_server_entry.clone());
+      entry_state
+        .css_imports_per_server_resource
+        .extend(css_imports_per_server_resource.clone());
 
       for (request, ids) in &client_imports {
         modules.push(ClientModuleImport {
@@ -472,14 +530,35 @@ impl RscServerPlugin {
 
     // Add for the client compilation
     // Inject the entry to the client compiler.
-    plugin_state
-      .entries
-      .entry(entry_name.clone())
-      .or_default()
-      .injected_client_entries = client_entries.clone();
+    let mut manifest_target_entries = vec![entry_name.clone()];
+    for ssr_entry_name in ssr_entry_names {
+      if !manifest_target_entries.contains(ssr_entry_name) {
+        manifest_target_entries.push(ssr_entry_name.clone());
+      }
+    }
+
+    let entry_state = plugin_state.entries.entry(entry_name.clone()).or_default();
+    entry_state.injected_client_entries = client_entries.clone();
+    entry_state.client_entry_name = Some(client_entry_name.clone());
+    entry_state.runtime_entry_name = self.runtime_entry_name.clone();
+    entry_state.manifest_target_entries = manifest_target_entries.clone();
+
+    for manifest_target_entry in manifest_target_entries {
+      let target_entry_state = plugin_state
+        .entries
+        .entry(manifest_target_entry)
+        .or_default();
+      target_entry_state.runtime_entry_name = self.runtime_entry_name.clone();
+      target_entry_state
+        .css_imports_per_server_entry
+        .extend(css_imports_per_server_entry.clone());
+      target_entry_state
+        .css_imports_per_server_resource
+        .extend(css_imports_per_server_resource.clone());
+    }
 
     if !should_inject_ssr_modules {
-      return None;
+      return Vec::new();
     }
 
     // For SSR, filter out CSS (server does not need CSS in the eager entry).
@@ -491,21 +570,28 @@ impl RscServerPlugin {
         ids: m.ids.clone(),
       })
       .collect();
-    let ssr_entry_dependency =
-      RscEntryDependency::new(entry_name.clone(), client_entries_for_ssr, true);
-    let dependency_id = *(ssr_entry_dependency.id());
-    Some(InjectedSsrEntry {
-      runtime,
-      add_entry: (
-        Box::new(ssr_entry_dependency),
-        EntryOptions {
-          name: Some(entry_name.to_string()),
-          layer: Some(LAYERS_NAMES.server_side_rendering.to_string()),
-          ..Default::default()
-        },
-      ),
-      dependency_id,
-    })
+
+    ssr_entry_names
+      .iter()
+      .map(|ssr_entry_name| {
+        let ssr_entry_dependency =
+          RscEntryDependency::new(entry_name.clone(), client_entries_for_ssr.clone(), true);
+        let dependency_id = *(ssr_entry_dependency.id());
+
+        InjectedSsrEntry {
+          runtime: runtime.clone(),
+          add_entry: (
+            Box::new(ssr_entry_dependency),
+            EntryOptions {
+              name: Some(ssr_entry_name.to_string()),
+              layer: Some(LAYERS_NAMES.server_side_rendering.to_string()),
+              ..Default::default()
+            },
+          ),
+          dependency_id,
+        }
+      })
+      .collect()
   }
 
   fn inject_action_entry(
@@ -596,7 +682,12 @@ async fn done(&self, compilation: &Compilation) -> Result<()> {
               .or(Some(&empty_consumer_map)),
             module_loading,
             entry_css_files: &state.entry_css_files,
+            module_css_files: &state.module_css_files,
             entry_js_files: &state.entry_js_files,
+            runtime_entry_name: state
+              .runtime_entry_name
+              .as_ref()
+              .or(plugin_state.runtime_entry_name.as_ref()),
           },
         );
       }

@@ -71,7 +71,10 @@ pub struct RscEntryManifest<'a> {
   pub server_consumer_module_map: Option<&'a FxHashMap<String, ManifestNode>>,
   pub module_loading: &'a ModuleLoading,
   pub entry_css_files: &'a FxHashMap<String, FxIndexSet<String>>,
+  pub module_css_files: &'a FxHashMap<String, FxIndexSet<String>>,
   pub entry_js_files: &'a FxIndexSet<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub runtime_entry_name: Option<&'a Arc<str>>,
 }
 
 /// Full manifest (all entries) for the onManifest callback. Map from entry name to per-entry manifest.

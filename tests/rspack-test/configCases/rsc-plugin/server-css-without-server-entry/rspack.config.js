@@ -80,8 +80,10 @@ module.exports = [
 					expect(mainEntry.entryJsFiles.length).toBe(1);
 
 					const appPath = path.join(__dirname, 'src/App.js');
+					const appCssPath = path.join(__dirname, 'src/App.css');
 					expect(Object.keys(mainEntry.entryCssFiles)).toEqual([]);
 					expect(mainEntry.entryCssFiles[appPath]).toBeUndefined();
+					expect(mainEntry.moduleCssFiles[appCssPath].length).toBe(1);
 				},
 			}),
 		],

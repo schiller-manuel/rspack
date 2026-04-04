@@ -1062,6 +1062,9 @@ export interface JsRscServerPluginOptions {
   coordinator: JsCoordinator
   onServerComponentChanges?: (() => void) | undefined | null
   onManifest?: ((arg: string) => Promise<undefined>) | undefined | null
+  clientEntryName?: string
+  runtimeEntryName?: string
+  injectSsrModulesToEntries?: Array<string>
 }
 
 export interface JsRsdoctorAsset {
